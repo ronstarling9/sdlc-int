@@ -42,7 +42,7 @@ mkdir -p recipe-api/src/test/java/com/example/recipeapi
         <relativePath/>
     </parent>
 
-    <groupId>com.example</groupId>
+    <groupId>com.rgs</groupId>
     <artifactId>recipe-api</artifactId>
     <version>0.0.1-SNAPSHOT</version>
     <name>recipe-api</name>
@@ -100,7 +100,7 @@ spring.h2.console.enabled=true
 **Step 4: Create main application class**
 
 ```java
-package com.example.recipeapi;
+package com.rgs.recipeapi;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
@@ -139,9 +139,9 @@ git commit -m "feat: initialize Spring Boot recipe-api project"
 **Step 1: Write failing test for Author entity persistence**
 
 ```java
-package com.example.recipeapi.repository;
+package com.rgs.recipeapi.repository;
 
-import com.example.recipeapi.entity.Author;
+import com.rgs.recipeapi.entity.Author;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
@@ -177,7 +177,7 @@ Expected: FAIL - Author class not found
 **Step 3: Create Author entity**
 
 ```java
-package com.example.recipeapi.entity;
+package com.rgs.recipeapi.entity;
 
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
@@ -214,9 +214,9 @@ public class Author {
 **Step 4: Create AuthorRepository**
 
 ```java
-package com.example.recipeapi.repository;
+package com.rgs.recipeapi.repository;
 
-import com.example.recipeapi.entity.Author;
+import com.rgs.recipeapi.entity.Author;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface AuthorRepository extends JpaRepository<Author, Long> {
@@ -249,10 +249,10 @@ git commit -m "feat: add Author entity and repository"
 **Step 1: Write failing test for Recipe entity**
 
 ```java
-package com.example.recipeapi.repository;
+package com.rgs.recipeapi.repository;
 
-import com.example.recipeapi.entity.Author;
-import com.example.recipeapi.entity.Recipe;
+import com.rgs.recipeapi.entity.Author;
+import com.rgs.recipeapi.entity.Recipe;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
@@ -299,7 +299,7 @@ Expected: FAIL - Recipe class not found
 **Step 3: Create Recipe entity**
 
 ```java
-package com.example.recipeapi.entity;
+package com.rgs.recipeapi.entity;
 
 import jakarta.persistence.*;
 
@@ -367,9 +367,9 @@ public class Recipe {
 **Step 4: Create RecipeRepository**
 
 ```java
-package com.example.recipeapi.repository;
+package com.rgs.recipeapi.repository;
 
-import com.example.recipeapi.entity.Recipe;
+import com.rgs.recipeapi.entity.Recipe;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 public interface RecipeRepository extends JpaRepository<Recipe, Long> {
@@ -404,11 +404,11 @@ git commit -m "feat: add Recipe entity with Author relationship"
 Note: This test intentionally allows negative quantities (the seeded validation bug).
 
 ```java
-package com.example.recipeapi.repository;
+package com.rgs.recipeapi.repository;
 
-import com.example.recipeapi.entity.Author;
-import com.example.recipeapi.entity.Ingredient;
-import com.example.recipeapi.entity.Recipe;
+import com.rgs.recipeapi.entity.Author;
+import com.rgs.recipeapi.entity.Ingredient;
+import com.rgs.recipeapi.entity.Recipe;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
@@ -487,7 +487,7 @@ Expected: FAIL - Ingredient class not found
 **Step 3: Create Ingredient entity (without validation - intentional bug)**
 
 ```java
-package com.example.recipeapi.entity;
+package com.rgs.recipeapi.entity;
 
 import jakarta.persistence.*;
 
@@ -554,9 +554,9 @@ public class Ingredient {
 **Step 4: Create IngredientRepository**
 
 ```java
-package com.example.recipeapi.repository;
+package com.rgs.recipeapi.repository;
 
-import com.example.recipeapi.entity.Ingredient;
+import com.rgs.recipeapi.entity.Ingredient;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.util.List;
@@ -591,10 +591,10 @@ git commit -m "feat: add Ingredient entity (missing quantity validation)"
 **Step 1: Write failing test for Author endpoints**
 
 ```java
-package com.example.recipeapi.controller;
+package com.rgs.recipeapi.controller;
 
-import com.example.recipeapi.entity.Author;
-import com.example.recipeapi.repository.AuthorRepository;
+import com.rgs.recipeapi.entity.Author;
+import com.rgs.recipeapi.repository.AuthorRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -697,10 +697,10 @@ Expected: FAIL - 404 errors (no controller)
 **Step 3: Create AuthorController**
 
 ```java
-package com.example.recipeapi.controller;
+package com.rgs.recipeapi.controller;
 
-import com.example.recipeapi.entity.Author;
-import com.example.recipeapi.repository.AuthorRepository;
+import com.rgs.recipeapi.entity.Author;
+import com.rgs.recipeapi.repository.AuthorRepository;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -783,12 +783,12 @@ git commit -m "feat: add Author REST controller (missing cascade delete)"
 **Step 1: Write failing test for Recipe endpoints**
 
 ```java
-package com.example.recipeapi.controller;
+package com.rgs.recipeapi.controller;
 
-import com.example.recipeapi.entity.Author;
-import com.example.recipeapi.entity.Recipe;
-import com.example.recipeapi.repository.AuthorRepository;
-import com.example.recipeapi.repository.RecipeRepository;
+import com.rgs.recipeapi.entity.Author;
+import com.rgs.recipeapi.entity.Recipe;
+import com.rgs.recipeapi.repository.AuthorRepository;
+import com.rgs.recipeapi.repository.RecipeRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -907,10 +907,10 @@ Expected: FAIL - 404 errors
 **Step 3: Create RecipeController**
 
 ```java
-package com.example.recipeapi.controller;
+package com.rgs.recipeapi.controller;
 
-import com.example.recipeapi.entity.Recipe;
-import com.example.recipeapi.repository.RecipeRepository;
+import com.rgs.recipeapi.entity.Recipe;
+import com.rgs.recipeapi.repository.RecipeRepository;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -994,14 +994,14 @@ git commit -m "feat: add Recipe REST controller"
 **Step 1: Write failing test for Ingredient endpoints**
 
 ```java
-package com.example.recipeapi.controller;
+package com.rgs.recipeapi.controller;
 
-import com.example.recipeapi.entity.Author;
-import com.example.recipeapi.entity.Ingredient;
-import com.example.recipeapi.entity.Recipe;
-import com.example.recipeapi.repository.AuthorRepository;
-import com.example.recipeapi.repository.IngredientRepository;
-import com.example.recipeapi.repository.RecipeRepository;
+import com.rgs.recipeapi.entity.Author;
+import com.rgs.recipeapi.entity.Ingredient;
+import com.rgs.recipeapi.entity.Recipe;
+import com.rgs.recipeapi.repository.AuthorRepository;
+import com.rgs.recipeapi.repository.IngredientRepository;
+import com.rgs.recipeapi.repository.RecipeRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -1137,11 +1137,11 @@ Expected: FAIL - 404 errors
 **Step 3: Create IngredientController**
 
 ```java
-package com.example.recipeapi.controller;
+package com.rgs.recipeapi.controller;
 
-import com.example.recipeapi.entity.Ingredient;
-import com.example.recipeapi.repository.IngredientRepository;
-import com.example.recipeapi.repository.RecipeRepository;
+import com.rgs.recipeapi.entity.Ingredient;
+import com.rgs.recipeapi.repository.IngredientRepository;
+import com.rgs.recipeapi.repository.RecipeRepository;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -1548,7 +1548,7 @@ Create `recipe-api/src/main/resources/data/recipes.json`:
 Create `recipe-api/src/main/java/com/example/recipeapi/dto/RecipeData.java`:
 
 ```java
-package com.example.recipeapi.dto;
+package com.rgs.recipeapi.dto;
 
 import java.util.List;
 
@@ -1604,15 +1604,15 @@ public class RecipeData {
 **Step 3: Create DataLoader that reads from JSON**
 
 ```java
-package com.example.recipeapi;
+package com.rgs.recipeapi;
 
-import com.example.recipeapi.dto.RecipeData;
-import com.example.recipeapi.entity.Author;
-import com.example.recipeapi.entity.Ingredient;
-import com.example.recipeapi.entity.Recipe;
-import com.example.recipeapi.repository.AuthorRepository;
-import com.example.recipeapi.repository.IngredientRepository;
-import com.example.recipeapi.repository.RecipeRepository;
+import com.rgs.recipeapi.dto.RecipeData;
+import com.rgs.recipeapi.entity.Author;
+import com.rgs.recipeapi.entity.Ingredient;
+import com.rgs.recipeapi.entity.Recipe;
+import com.rgs.recipeapi.repository.AuthorRepository;
+import com.rgs.recipeapi.repository.IngredientRepository;
+import com.rgs.recipeapi.repository.RecipeRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.core.io.ClassPathResource;
@@ -1714,12 +1714,12 @@ This test documents the intentional bug — deleting an author leaves orphaned r
 **Step 1: Write test that demonstrates the bug**
 
 ```java
-package com.example.recipeapi;
+package com.rgs.recipeapi;
 
-import com.example.recipeapi.entity.Author;
-import com.example.recipeapi.entity.Recipe;
-import com.example.recipeapi.repository.AuthorRepository;
-import com.example.recipeapi.repository.RecipeRepository;
+import com.rgs.recipeapi.entity.Author;
+import com.rgs.recipeapi.entity.Recipe;
+import com.rgs.recipeapi.repository.AuthorRepository;
+import com.rgs.recipeapi.repository.RecipeRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
