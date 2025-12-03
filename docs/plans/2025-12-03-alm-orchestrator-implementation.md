@@ -10,6 +10,41 @@
 
 ---
 
+## Architecture Decisions
+
+### Execution Model
+
+| Decision | Choice | Rationale |
+|----------|--------|-----------|
+| Processing | **Sequential** | One issue at a time. Simpler, predictable, sufficient for demo. |
+| Error handling | **Fail fast** | Post error to Jira, remove label, move on. Human investigates. |
+| Deduplication | **`ai-processing` label** | Added at start, removed at end. JQL excludes issues with this label. |
+| Crash recovery | **Manual cleanup** | Human removes stale `ai-processing` labels. Acceptable for demo. |
+| Claude permissions | **Always writable** | All actions can read/write. Temp directory provides isolation. |
+| Output handling | **Structured summary** | Prompt templates define Jira-friendly output format. |
+
+### Logging
+
+- **Console**: Progress updates for live training demos
+- **Log files**: JSON structured logs with DEBUG detail
+- **Log rotation**: New file per run: `logs/run-YYYYMMDD-HHMMSS.json`
+
+### Modularity
+
+| Decision | Choice | Rationale |
+|----------|--------|-----------|
+| Action registration | **Auto-discovery** | Scan `actions/` folder, auto-register `BaseAction` subclasses. |
+| Template binding | **Convention: label name** | `ai-investigate` → `prompts/investigate.md` |
+| Disable mechanism | **None needed** | Delete or rename file to disable. Simple. |
+
+**To add a new action:**
+1. Create `actions/{name}.py` with class extending `BaseAction`
+2. Define `label` property as `"ai-{name}"`
+3. Create `prompts/{name}.md` template
+4. Restart daemon — auto-discovered
+
+---
+
 ## Task 1: Project Setup
 
 **Files:**
@@ -26,6 +61,7 @@
 mkdir -p alm-orchestrator/src/alm_orchestrator/actions
 mkdir -p alm-orchestrator/tests
 mkdir -p alm-orchestrator/prompts
+mkdir -p alm-orchestrator/logs
 ```
 
 **Step 2: Create pyproject.toml**
@@ -417,6 +453,8 @@ class JiraClient:
         "ai-security-review",
     ])
 
+    PROCESSING_LABEL = "ai-processing"
+
     def __init__(self, config: Config):
         """Initialize Jira client with configuration.
 
@@ -432,11 +470,17 @@ class JiraClient:
     def fetch_issues_with_ai_labels(self) -> List[Issue]:
         """Fetch all issues in the project that have at least one AI label.
 
+        Excludes issues currently being processed (ai-processing label).
+
         Returns:
             List of Jira issues with AI labels.
         """
         labels_clause = ", ".join(f'"{label}"' for label in self.AI_LABELS)
-        jql = f'project = {self._config.jira_project_key} AND labels in ({labels_clause})'
+        jql = (
+            f'project = {self._config.jira_project_key} '
+            f'AND labels in ({labels_clause}) '
+            f'AND labels != "{self.PROCESSING_LABEL}"'
+        )
 
         return self._jira.search_issues(jql, maxResults=50)
 
@@ -497,12 +541,30 @@ git commit -m "feat: add Jira client with AI label polling"
 - Modify: `alm-orchestrator/src/alm_orchestrator/jira_client.py`
 - Modify: `alm-orchestrator/tests/test_jira_client.py`
 
-**Step 1: Write failing tests for comment posting and label removal**
+**Step 1: Write failing tests for comment posting, label addition, and label removal**
 
 Add to `alm-orchestrator/tests/test_jira_client.py`:
 
 ```python
 class TestJiraClientUpdates:
+    def test_add_label(self, mock_config, mocker):
+        mock_jira = MagicMock()
+        mocker.patch("alm_orchestrator.jira_client.JIRA", return_value=mock_jira)
+
+        mock_issue = MagicMock()
+        mock_issue.key = "TEST-123"
+        mock_issue.fields.labels = ["bug"]
+        mock_jira.issue.return_value = mock_issue
+
+        client = JiraClient(mock_config)
+        client.add_label("TEST-123", "ai-processing")
+
+        mock_issue.update.assert_called_once()
+        update_call = mock_issue.update.call_args
+        new_labels = update_call[1]["fields"]["labels"]
+        assert "ai-processing" in new_labels
+        assert "bug" in new_labels
+
     def test_add_comment(self, mock_config, mocker):
         mock_jira = MagicMock()
         mocker.patch("alm_orchestrator.jira_client.JIRA", return_value=mock_jira)
@@ -558,7 +620,7 @@ cd alm-orchestrator && pytest tests/test_jira_client.py::TestJiraClientUpdates -
 ```
 Expected: FAIL - add_comment and remove_label methods not found
 
-**Step 3: Add comment and label removal methods**
+**Step 3: Add comment, label addition, and label removal methods**
 
 Add to `alm-orchestrator/src/alm_orchestrator/jira_client.py`:
 
@@ -571,6 +633,20 @@ Add to `alm-orchestrator/src/alm_orchestrator/jira_client.py`:
             body: The comment text (supports Jira markup).
         """
         self._jira.add_comment(issue_key, body)
+
+    def add_label(self, issue_key: str, label: str) -> None:
+        """Add a label to a Jira issue.
+
+        Args:
+            issue_key: The issue key (e.g., "TEST-123").
+            label: The label to add.
+        """
+        issue = self._jira.issue(issue_key)
+        current_labels = list(issue.fields.labels)
+
+        if label not in current_labels:
+            current_labels.append(label)
+            issue.update(fields={"labels": current_labels})
 
     def remove_label(self, issue_key: str, label: str) -> None:
         """Remove a label from a Jira issue.
@@ -1287,6 +1363,7 @@ __all__ = ["BaseAction"]
 # alm-orchestrator/src/alm_orchestrator/actions/base.py
 """Base class for AI action handlers."""
 
+import os
 from abc import ABC, abstractmethod
 from typing import Any
 
@@ -1296,6 +1373,14 @@ class BaseAction(ABC):
 
     Each action handles a specific AI label (e.g., ai-investigate, ai-fix).
     """
+
+    def __init__(self, prompts_dir: str):
+        """Initialize with prompts directory.
+
+        Args:
+            prompts_dir: Path to directory containing prompt templates.
+        """
+        self._prompts_dir = prompts_dir
 
     @abstractmethod
     def execute(
@@ -1319,12 +1404,21 @@ class BaseAction(ABC):
         pass
 
     @property
+    @abstractmethod
     def label(self) -> str:
-        """The AI label this action handles.
+        """The AI label this action handles (e.g., 'ai-investigate')."""
+        pass
 
-        Override this in subclasses.
+    def get_template_path(self) -> str:
+        """Get the path to this action's prompt template.
+
+        Convention: ai-{name} label uses {name}.md template.
+
+        Returns:
+            Absolute path to the template file.
         """
-        raise NotImplementedError
+        template_name = self.label.replace("ai-", "") + ".md"
+        return os.path.join(self._prompts_dir, template_name)
 ```
 
 **Step 4: Create router**
@@ -1384,6 +1478,43 @@ class LabelRouter:
             True if an action is registered, False otherwise.
         """
         return label in self._actions
+
+
+def discover_actions(prompts_dir: str) -> LabelRouter:
+    """Auto-discover and register all action handlers.
+
+    Scans the actions package for BaseAction subclasses,
+    instantiates each with prompts_dir, and registers them.
+
+    Args:
+        prompts_dir: Path to prompt templates directory.
+
+    Returns:
+        LabelRouter with all discovered actions registered.
+    """
+    import importlib
+    import pkgutil
+    from alm_orchestrator import actions
+
+    router = LabelRouter()
+
+    # Iterate through all modules in the actions package
+    for importer, modname, ispkg in pkgutil.iter_modules(actions.__path__):
+        if modname == "base":
+            continue  # Skip the base module
+
+        module = importlib.import_module(f"alm_orchestrator.actions.{modname}")
+
+        # Find all BaseAction subclasses in this module
+        for name in dir(module):
+            obj = getattr(module, name)
+            if (isinstance(obj, type) and
+                issubclass(obj, BaseAction) and
+                obj is not BaseAction):
+                action = obj(prompts_dir)
+                router.register(action.label, action)
+
+    return router
 ```
 
 **Step 5: Run test to verify it passes**
@@ -2483,20 +2614,12 @@ Expected: FAIL - daemon module not found
 import logging
 import signal
 import time
-from typing import Optional
 
 from alm_orchestrator.config import Config
 from alm_orchestrator.jira_client import JiraClient
 from alm_orchestrator.github_client import GitHubClient
 from alm_orchestrator.claude_executor import ClaudeExecutor
-from alm_orchestrator.router import LabelRouter
-from alm_orchestrator.actions.investigate import InvestigateAction
-from alm_orchestrator.actions.impact import ImpactAction
-from alm_orchestrator.actions.recommend import RecommendAction
-from alm_orchestrator.actions.fix import FixAction
-from alm_orchestrator.actions.implement import ImplementAction
-from alm_orchestrator.actions.code_review import CodeReviewAction
-from alm_orchestrator.actions.security_review import SecurityReviewAction
+from alm_orchestrator.router import discover_actions
 
 
 logger = logging.getLogger(__name__)
@@ -2521,31 +2644,13 @@ class Daemon:
         self._github = GitHubClient(config)
         self._claude = ClaudeExecutor()
 
-        # Setup router with all actions
-        self._router = self._create_router()
+        # Auto-discover and register all actions
+        self._router = discover_actions(prompts_dir)
+        logger.info(f"Discovered {len(self._router._actions)} action(s)")
 
         # Setup signal handlers
         signal.signal(signal.SIGINT, self._handle_signal)
         signal.signal(signal.SIGTERM, self._handle_signal)
-
-    def _create_router(self) -> LabelRouter:
-        """Create and configure the label router."""
-        router = LabelRouter()
-
-        actions = [
-            InvestigateAction(self._prompts_dir),
-            ImpactAction(self._prompts_dir),
-            RecommendAction(self._prompts_dir),
-            FixAction(self._prompts_dir),
-            ImplementAction(self._prompts_dir),
-            CodeReviewAction(self._prompts_dir),
-            SecurityReviewAction(self._prompts_dir),
-        ]
-
-        for action in actions:
-            router.register(action.label, action)
-
-        return router
 
     def _handle_signal(self, signum, frame):
         """Handle shutdown signals gracefully."""
@@ -2570,6 +2675,9 @@ class Daemon:
 
             for label in ai_labels:
                 if self._router.has_action(label):
+                    # Mark as processing to prevent duplicate pickup
+                    self._jira.add_label(issue.key, JiraClient.PROCESSING_LABEL)
+
                     try:
                         logger.info(f"Processing {issue.key} with action: {label}")
                         action = self._router.get_action(label)
@@ -2583,11 +2691,16 @@ class Daemon:
                         processed += 1
                     except Exception as e:
                         logger.error(f"Error processing {issue.key}/{label}: {e}")
-                        # Post error to Jira as comment
+                        # Post error to Jira as comment (fail fast)
                         self._jira.add_comment(
                             issue.key,
                             f"## AI Action Failed\n\n**Label:** {label}\n**Error:** {str(e)}"
                         )
+                        # Remove the action label so it won't retry automatically
+                        self._jira.remove_label(issue.key, label)
+                    finally:
+                        # Always remove processing label
+                        self._jira.remove_label(issue.key, JiraClient.PROCESSING_LABEL)
 
         return processed
 
@@ -2645,9 +2758,11 @@ git commit -m "feat: add main daemon loop with signal handling"
 """ALM Orchestrator - Jira + Claude Code + GitHub integration daemon."""
 
 import argparse
+import json
 import logging
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -2656,14 +2771,55 @@ from alm_orchestrator.config import Config, ConfigError
 from alm_orchestrator.daemon import Daemon
 
 
-def setup_logging(verbose: bool = False) -> None:
-    """Configure logging."""
-    level = logging.DEBUG if verbose else logging.INFO
-    logging.basicConfig(
-        level=level,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
+class JSONFormatter(logging.Formatter):
+    """Format log records as JSON for structured logging."""
+
+    def format(self, record):
+        log_data = {
+            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            log_data["exception"] = self.formatException(record.exc_info)
+        return json.dumps(log_data)
+
+
+def setup_logging(verbose: bool = False, logs_dir: str = "logs") -> None:
+    """Configure dual logging: console + structured JSON file.
+
+    Args:
+        verbose: If True, console shows DEBUG level.
+        logs_dir: Directory for log files.
+    """
+    # Create logs directory if needed
+    Path(logs_dir).mkdir(parents=True, exist_ok=True)
+
+    # Generate log filename with timestamp
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    log_file = Path(logs_dir) / f"run-{timestamp}.json"
+
+    # Root logger configuration
+    root_logger = logging.getLogger()
+    root_logger.setLevel(logging.DEBUG)  # Capture all, handlers filter
+
+    # Console handler - human readable
+    console_handler = logging.StreamHandler()
+    console_handler.setLevel(logging.DEBUG if verbose else logging.INFO)
+    console_handler.setFormatter(logging.Formatter(
+        "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S"
+    ))
+    root_logger.addHandler(console_handler)
+
+    # File handler - JSON structured, DEBUG level
+    file_handler = logging.FileHandler(log_file)
+    file_handler.setLevel(logging.DEBUG)
+    file_handler.setFormatter(JSONFormatter())
+    root_logger.addHandler(file_handler)
+
+    logging.info(f"Logging to: {log_file}")
 
 
 def get_prompts_dir() -> str:
@@ -2704,10 +2860,16 @@ def main() -> int:
         default=".env",
         help="Path to .env file (default: .env)",
     )
+    parser.add_argument(
+        "--logs-dir",
+        type=str,
+        default="logs",
+        help="Directory for log files (default: logs)",
+    )
 
     args = parser.parse_args()
 
-    setup_logging(args.verbose)
+    setup_logging(args.verbose, args.logs_dir)
     logger = logging.getLogger(__name__)
 
     # Load environment variables
