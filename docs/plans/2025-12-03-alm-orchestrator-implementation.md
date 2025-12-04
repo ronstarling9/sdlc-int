@@ -6,7 +6,7 @@
 
 **Architecture:** Modular design with separate clients for Jira and GitHub, a Claude Code executor, and action handlers for each label type. Fresh git clone per task. Label removed after processing. Prompts stored in external template files.
 
-**Tech Stack:** Python 3.11+, jira, PyGithub, python-dotenv, pytest
+**Tech Stack:** Python 3.14+, jira, PyGithub, python-dotenv, pytest 9.x
 
 ---
 
@@ -43,6 +43,30 @@
 3. Create `prompts/{name}.md` template
 4. Restart daemon — auto-discovered
 
+### Claude Code Headless Mode
+
+Claude Code CLI supports headless (non-interactive) execution for automation. Key flags:
+
+| Flag | Purpose |
+|------|---------|
+| `-p` / `--print` | Non-interactive mode, output to stdout |
+| `--permission-mode acceptEdits` | Auto-approve file edits and bash commands |
+| `--allowedTools "..."` | Whitelist specific tools for the session |
+| `--output-format json` | Structured JSON output for parsing |
+
+**Tool profiles by action type:**
+
+| Action Type | Allowed Tools |
+|-------------|---------------|
+| Analysis (investigate, impact, recommend) | `Bash,Read,Glob,Grep` |
+| Code changes (fix, implement) | `Bash,Read,Write,Edit,Glob,Grep` |
+| Reviews (code_review, security_review) | `Bash,Read,Glob,Grep` |
+
+**Why JSON output?** Structured output enables:
+- Extracting cost/duration metrics for logging
+- Parsing session IDs for conversation continuity
+- Reliable separation of content from metadata
+
 ---
 
 ## Task 1: Project Setup
@@ -75,17 +99,17 @@ build-backend = "setuptools.build_meta"
 name = "alm-orchestrator"
 version = "0.1.0"
 description = "Jira + Claude Code + GitHub integration daemon"
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 dependencies = [
-    "jira>=3.5.0",
-    "PyGithub>=2.1.0",
-    "python-dotenv>=1.0.0",
+    "jira>=3.10.0",
+    "PyGithub>=2.8.0",
+    "python-dotenv>=1.2.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=7.4.0",
-    "pytest-mock>=3.12.0",
+    "pytest>=9.0.0",
+    "pytest-mock>=3.15.0",
 ]
 
 [tool.setuptools.packages.find]
@@ -95,17 +119,17 @@ where = ["src"]
 **Step 3: Create requirements.txt**
 
 ```
-jira>=3.5.0
-PyGithub>=2.1.0
-python-dotenv>=1.0.0
+jira>=3.10.0
+PyGithub>=2.8.0
+python-dotenv>=1.2.0
 ```
 
 **Step 4: Create requirements-dev.txt**
 
 ```
 -r requirements.txt
-pytest>=7.4.0
-pytest-mock>=3.12.0
+pytest>=9.0.0
+pytest-mock>=3.15.0
 ```
 
 **Step 5: Create .env.example**
@@ -1091,9 +1115,20 @@ git commit -m "feat: add GitHub PR creation and comment methods"
 
 ```python
 # alm-orchestrator/tests/test_claude_executor.py
+import json
 import pytest
 from unittest.mock import MagicMock
-from alm_orchestrator.claude_executor import ClaudeExecutor, ClaudeExecutorError
+from alm_orchestrator.claude_executor import ClaudeExecutor, ClaudeExecutorError, ClaudeResult
+
+
+def mock_json_response(content: str, cost: float = 0.01, duration: int = 5000) -> str:
+    """Create a mock JSON response from Claude Code."""
+    return json.dumps({
+        "result": content,
+        "cost_usd": cost,
+        "duration_ms": duration,
+        "session_id": "test-session-123"
+    })
 
 
 class TestClaudeExecutor:
@@ -1101,7 +1136,7 @@ class TestClaudeExecutor:
         mock_run = mocker.patch("subprocess.run")
         mock_run.return_value = MagicMock(
             returncode=0,
-            stdout="Analysis complete. The root cause is...",
+            stdout=mock_json_response("Analysis complete. The root cause is..."),
             stderr=""
         )
 
@@ -1111,14 +1146,19 @@ class TestClaudeExecutor:
             prompt="Investigate this bug..."
         )
 
-        assert "Analysis complete" in result
+        assert isinstance(result, ClaudeResult)
+        assert "Analysis complete" in result.content
         mock_run.assert_called_once()
         call_args = mock_run.call_args
         assert call_args[1]["cwd"] == "/tmp/repo"
 
     def test_execute_with_timeout(self, mocker):
         mock_run = mocker.patch("subprocess.run")
-        mock_run.return_value = MagicMock(returncode=0, stdout="Done", stderr="")
+        mock_run.return_value = MagicMock(
+            returncode=0,
+            stdout=mock_json_response("Done"),
+            stderr=""
+        )
 
         executor = ClaudeExecutor(timeout_seconds=300)
         executor.execute(work_dir="/tmp/repo", prompt="Do something")
@@ -1151,15 +1191,58 @@ class TestClaudeExecutor:
 
         assert "timed out" in str(exc_info.value).lower()
 
-    def test_execute_uses_print_flag(self, mocker):
+    def test_execute_uses_headless_flags(self, mocker):
         mock_run = mocker.patch("subprocess.run")
-        mock_run.return_value = MagicMock(returncode=0, stdout="Output", stderr="")
+        mock_run.return_value = MagicMock(
+            returncode=0,
+            stdout=mock_json_response("Output"),
+            stderr=""
+        )
 
         executor = ClaudeExecutor()
         executor.execute(work_dir="/tmp/repo", prompt="Investigate")
 
-        call_args = mock_run.call_args[0][0]
-        assert "--print" in call_args or "-p" in call_args
+        cmd = mock_run.call_args[0][0]
+        assert "-p" in cmd                              # Print mode
+        assert "--permission-mode" in cmd               # Permission handling
+        assert "acceptEdits" in cmd                     # Auto-approve
+        assert "--allowedTools" in cmd                  # Tool whitelist
+        assert "--output-format" in cmd                 # Output format
+        assert "json" in cmd                            # JSON output
+
+    def test_execute_with_custom_tools(self, mocker):
+        mock_run = mocker.patch("subprocess.run")
+        mock_run.return_value = MagicMock(
+            returncode=0,
+            stdout=mock_json_response("Done"),
+            stderr=""
+        )
+
+        executor = ClaudeExecutor()
+        executor.execute(
+            work_dir="/tmp/repo",
+            prompt="Fix the bug",
+            allowed_tools=ClaudeExecutor.TOOLS_READWRITE
+        )
+
+        cmd = mock_run.call_args[0][0]
+        assert "Bash,Read,Write,Edit,Glob,Grep" in cmd
+
+    def test_execute_parses_json_metadata(self, mocker):
+        mock_run = mocker.patch("subprocess.run")
+        mock_run.return_value = MagicMock(
+            returncode=0,
+            stdout=mock_json_response("Result", cost=0.05, duration=10000),
+            stderr=""
+        )
+
+        executor = ClaudeExecutor()
+        result = executor.execute(work_dir="/tmp/repo", prompt="Test")
+
+        assert result.content == "Result"
+        assert result.cost_usd == 0.05
+        assert result.duration_ms == 10000
+        assert result.session_id == "test-session-123"
 ```
 
 **Step 2: Run test to verify it fails**
@@ -1175,7 +1258,9 @@ Expected: FAIL - claude_executor module not found
 # alm-orchestrator/src/alm_orchestrator/claude_executor.py
 """Claude Code CLI executor for the ALM Orchestrator."""
 
+import json
 import subprocess
+from dataclasses import dataclass
 from typing import Optional
 
 
@@ -1184,10 +1269,23 @@ class ClaudeExecutorError(Exception):
     pass
 
 
+@dataclass
+class ClaudeResult:
+    """Result from a Claude Code execution."""
+    content: str
+    cost_usd: float
+    duration_ms: int
+    session_id: str
+
+
 class ClaudeExecutor:
-    """Executes Claude Code CLI commands."""
+    """Executes Claude Code CLI commands in headless mode."""
 
     DEFAULT_TIMEOUT_SECONDS = 600  # 10 minutes
+
+    # Tool profiles for different action types
+    TOOLS_READONLY = "Bash,Read,Glob,Grep"
+    TOOLS_READWRITE = "Bash,Read,Write,Edit,Glob,Grep"
 
     def __init__(self, timeout_seconds: Optional[int] = None):
         """Initialize the executor.
@@ -1198,24 +1296,34 @@ class ClaudeExecutor:
         """
         self._timeout = timeout_seconds or self.DEFAULT_TIMEOUT_SECONDS
 
-    def execute(self, work_dir: str, prompt: str) -> str:
-        """Execute Claude Code with the given prompt.
+    def execute(
+        self,
+        work_dir: str,
+        prompt: str,
+        allowed_tools: Optional[str] = None
+    ) -> ClaudeResult:
+        """Execute Claude Code with the given prompt in headless mode.
 
         Args:
             work_dir: Working directory (the cloned repo).
             prompt: The prompt to send to Claude Code.
+            allowed_tools: Comma-separated list of allowed tools.
+                          Defaults to TOOLS_READONLY.
 
         Returns:
-            The output from Claude Code.
+            ClaudeResult with content and metadata.
 
         Raises:
             ClaudeExecutorError: If execution fails or times out.
         """
+        tools = allowed_tools or self.TOOLS_READONLY
+
         cmd = [
             "claude",
-            "--print",  # Non-interactive mode, print output
-            "--dangerously-skip-permissions",  # Skip permission prompts for automation
-            prompt
+            "-p", prompt,                           # Non-interactive print mode
+            "--permission-mode", "acceptEdits",     # Auto-approve edits
+            "--allowedTools", tools,                # Whitelist tools
+            "--output-format", "json",              # Structured output
         ]
 
         try:
@@ -1235,23 +1343,41 @@ class ClaudeExecutor:
             error_msg = result.stderr or result.stdout or "Unknown error"
             raise ClaudeExecutorError(f"Claude Code failed: {error_msg}")
 
-        return result.stdout
+        # Parse JSON output
+        try:
+            data = json.loads(result.stdout)
+            return ClaudeResult(
+                content=data.get("result", ""),
+                cost_usd=data.get("cost_usd", 0.0),
+                duration_ms=data.get("duration_ms", 0),
+                session_id=data.get("session_id", ""),
+            )
+        except json.JSONDecodeError:
+            # Fall back to raw output if JSON parsing fails
+            return ClaudeResult(
+                content=result.stdout,
+                cost_usd=0.0,
+                duration_ms=0,
+                session_id="",
+            )
 
     def execute_with_template(
         self,
         work_dir: str,
         template_path: str,
-        context: dict
-    ) -> str:
+        context: dict,
+        allowed_tools: Optional[str] = None
+    ) -> ClaudeResult:
         """Execute Claude Code with a prompt template.
 
         Args:
             work_dir: Working directory (the cloned repo).
             template_path: Path to the prompt template file.
             context: Dictionary of variables to substitute in the template.
+            allowed_tools: Comma-separated list of allowed tools.
 
         Returns:
-            The output from Claude Code.
+            ClaudeResult with content and metadata.
 
         Raises:
             ClaudeExecutorError: If execution fails.
@@ -1261,7 +1387,7 @@ class ClaudeExecutor:
             template = f.read()
 
         prompt = template.format(**context)
-        return self.execute(work_dir, prompt)
+        return self.execute(work_dir, prompt, allowed_tools)
 ```
 
 **Step 4: Run test to verify it passes**
@@ -1891,6 +2017,7 @@ Expected: FAIL - module not found
 
 import os
 from alm_orchestrator.actions.base import BaseAction
+from alm_orchestrator.claude_executor import ClaudeExecutor
 
 
 class InvestigateAction(BaseAction):
@@ -1928,7 +2055,7 @@ class InvestigateAction(BaseAction):
         work_dir = github_client.clone_repo()
 
         try:
-            # Run Claude with the investigate template
+            # Run Claude with the investigate template (read-only tools)
             template_path = os.path.join(self._prompts_dir, "investigate.md")
             result = claude_executor.execute_with_template(
                 work_dir=work_dir,
@@ -1937,11 +2064,12 @@ class InvestigateAction(BaseAction):
                     "issue_key": issue_key,
                     "issue_summary": summary,
                     "issue_description": description,
-                }
+                },
+                allowed_tools=ClaudeExecutor.TOOLS_READONLY,
             )
 
             # Post findings as Jira comment
-            comment = f"## AI Investigation Results\n\n{result}"
+            comment = f"## AI Investigation Results\n\n{result.content}"
             jira_client.add_comment(issue_key, comment)
 
             # Remove the label to mark as processed
@@ -1962,6 +2090,7 @@ class InvestigateAction(BaseAction):
 
 import os
 from alm_orchestrator.actions.base import BaseAction
+from alm_orchestrator.claude_executor import ClaudeExecutor
 
 
 class ImpactAction(BaseAction):
@@ -1990,10 +2119,11 @@ class ImpactAction(BaseAction):
                     "issue_key": issue_key,
                     "issue_summary": summary,
                     "issue_description": description,
-                }
+                },
+                allowed_tools=ClaudeExecutor.TOOLS_READONLY,
             )
 
-            comment = f"## AI Impact Analysis\n\n{result}"
+            comment = f"## AI Impact Analysis\n\n{result.content}"
             jira_client.add_comment(issue_key, comment)
             jira_client.remove_label(issue_key, self.label)
 
@@ -2011,6 +2141,7 @@ class ImpactAction(BaseAction):
 
 import os
 from alm_orchestrator.actions.base import BaseAction
+from alm_orchestrator.claude_executor import ClaudeExecutor
 
 
 class RecommendAction(BaseAction):
@@ -2039,10 +2170,11 @@ class RecommendAction(BaseAction):
                     "issue_key": issue_key,
                     "issue_summary": summary,
                     "issue_description": description,
-                }
+                },
+                allowed_tools=ClaudeExecutor.TOOLS_READONLY,
             )
 
-            comment = f"## AI Recommendations\n\n{result}"
+            comment = f"## AI Recommendations\n\n{result.content}"
             jira_client.add_comment(issue_key, comment)
             jira_client.remove_label(issue_key, self.label)
 
@@ -2150,6 +2282,7 @@ Expected: FAIL - module not found
 
 import os
 from alm_orchestrator.actions.base import BaseAction
+from alm_orchestrator.claude_executor import ClaudeExecutor
 
 
 class FixAction(BaseAction):
@@ -2174,7 +2307,7 @@ class FixAction(BaseAction):
         try:
             github_client.create_branch(work_dir, branch_name)
 
-            # Run Claude to implement the fix
+            # Run Claude to implement the fix (read-write tools)
             template_path = os.path.join(self._prompts_dir, "fix.md")
             result = claude_executor.execute_with_template(
                 work_dir=work_dir,
@@ -2183,7 +2316,8 @@ class FixAction(BaseAction):
                     "issue_key": issue_key,
                     "issue_summary": summary,
                     "issue_description": description,
-                }
+                },
+                allowed_tools=ClaudeExecutor.TOOLS_READWRITE,
             )
 
             # Commit and push changes
@@ -2194,7 +2328,7 @@ class FixAction(BaseAction):
             pr = github_client.create_pull_request(
                 branch=branch_name,
                 title=f"fix: {summary} [{issue_key}]",
-                body=f"## Summary\n\nFixes {issue_key}: {summary}\n\n## AI Implementation\n\n{result}\n\n---\n*This PR was created by AI.*"
+                body=f"## Summary\n\nFixes {issue_key}: {summary}\n\n## AI Implementation\n\n{result.content}\n\n---\n*This PR was created by AI.*"
             )
 
             # Post PR link to Jira
@@ -2218,6 +2352,7 @@ class FixAction(BaseAction):
 
 import os
 from alm_orchestrator.actions.base import BaseAction
+from alm_orchestrator.claude_executor import ClaudeExecutor
 
 
 class ImplementAction(BaseAction):
@@ -2241,6 +2376,7 @@ class ImplementAction(BaseAction):
         try:
             github_client.create_branch(work_dir, branch_name)
 
+            # Run Claude to implement the feature (read-write tools)
             template_path = os.path.join(self._prompts_dir, "implement.md")
             result = claude_executor.execute_with_template(
                 work_dir=work_dir,
@@ -2249,7 +2385,8 @@ class ImplementAction(BaseAction):
                     "issue_key": issue_key,
                     "issue_summary": summary,
                     "issue_description": description,
-                }
+                },
+                allowed_tools=ClaudeExecutor.TOOLS_READWRITE,
             )
 
             commit_message = f"feat: {summary}\n\nJira: {issue_key}"
@@ -2258,7 +2395,7 @@ class ImplementAction(BaseAction):
             pr = github_client.create_pull_request(
                 branch=branch_name,
                 title=f"feat: {summary} [{issue_key}]",
-                body=f"## Summary\n\nImplements {issue_key}: {summary}\n\n## Description\n\n{description}\n\n## AI Implementation\n\n{result}\n\n---\n*This PR was created by AI.*"
+                body=f"## Summary\n\nImplements {issue_key}: {summary}\n\n## Description\n\n{description}\n\n## AI Implementation\n\n{result.content}\n\n---\n*This PR was created by AI.*"
             )
 
             comment = f"## AI Implementation Created\n\nPull Request: {pr.html_url}\n\nReview the changes and merge when ready."
@@ -2357,6 +2494,7 @@ Expected: FAIL - module not found
 import os
 import re
 from alm_orchestrator.actions.base import BaseAction
+from alm_orchestrator.claude_executor import ClaudeExecutor
 
 
 class CodeReviewAction(BaseAction):
@@ -2405,15 +2543,17 @@ class CodeReviewAction(BaseAction):
         work_dir = github_client.clone_repo()
 
         try:
+            # Run Claude for code review (read-only tools)
             template_path = os.path.join(self._prompts_dir, "code_review.md")
             result = claude_executor.execute_with_template(
                 work_dir=work_dir,
                 template_path=template_path,
-                context={"issue_key": issue_key}
+                context={"issue_key": issue_key},
+                allowed_tools=ClaudeExecutor.TOOLS_READONLY,
             )
 
             # Post review as PR comment
-            comment = f"## AI Code Review\n\n{result}"
+            comment = f"## AI Code Review\n\n{result.content}"
             github_client.add_pr_comment(pr_number, comment)
 
             # Notify in Jira
@@ -2438,6 +2578,7 @@ class CodeReviewAction(BaseAction):
 import os
 import re
 from alm_orchestrator.actions.base import BaseAction
+from alm_orchestrator.claude_executor import ClaudeExecutor
 
 
 class SecurityReviewAction(BaseAction):
@@ -2478,14 +2619,16 @@ class SecurityReviewAction(BaseAction):
         work_dir = github_client.clone_repo()
 
         try:
+            # Run Claude for security review (read-only tools)
             template_path = os.path.join(self._prompts_dir, "security_review.md")
             result = claude_executor.execute_with_template(
                 work_dir=work_dir,
                 template_path=template_path,
-                context={"issue_key": issue_key}
+                context={"issue_key": issue_key},
+                allowed_tools=ClaudeExecutor.TOOLS_READONLY,
             )
 
-            comment = f"## AI Security Review\n\n{result}"
+            comment = f"## AI Security Review\n\n{result.content}"
             github_client.add_pr_comment(pr_number, comment)
 
             jira_client.add_comment(
